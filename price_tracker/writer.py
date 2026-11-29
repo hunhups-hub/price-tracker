@@ -106,10 +106,31 @@ def load_history(path: Path) -> pd.DataFrame:
             f"sheet '{SHEET_HISTORY}' ใน {path} มีคอลัมน์ไม่ครบ "
             "ย้ายหรือเปลี่ยนชื่อไฟล์นี้ก่อน แล้วรันใหม่"
         )
-    df = df[HISTORY_COLUMNS].copy()
+    # แถวว่างทั้งแถวข้ามได้ (index ยังตรงกับแถวใน Excel: แถว = index + 2)
+    df = df[HISTORY_COLUMNS].dropna(how="all").copy()
     df["scraped_at"] = df["scraped_at"].astype(str)
     df["price"] = pd.to_numeric(df["price"], errors="coerce")
-    return df.dropna(subset=["price", "url"]).reset_index(drop=True)
+
+    # ห้ามทิ้งแถวที่อ่านไม่ได้เงียบ ๆ เพราะรอบถัดไปจะเขียนทับไฟล์แล้วประวัติหาย
+    bad = df[df["price"].isna() | df["url"].isna()]
+    if len(bad):
+        rows = ", ".join(str(i + 2) for i in bad.index[:10])
+        more = " ..." if len(bad) > 10 else ""
+        raise ReportFileError(
+            f"sheet '{SHEET_HISTORY}' ใน {path} มี {len(bad)} แถวที่ราคาหรือลิงก์อ่านไม่ได้ "
+            f"(แถวที่ {rows}{more}) แก้หรือลบแถวเหล่านั้นก่อน แล้วรันใหม่ เพื่อไม่ให้ประวัติหาย"
+        )
+    return df.reset_index(drop=True)
+
+
+def latest_per_url(history: pd.DataFrame) -> pd.DataFrame:
+    """ราคาล่าสุดของแต่ละสินค้า (ลิงก์) จากทุกรอบ
+
+    ใช้เทียบแทนแค่รอบล่าสุด เพื่อให้รอบที่ดึงไม่ครบไม่ทำให้สินค้าที่หายไปเทียบราคาไม่ได้
+    """
+    if history.empty:
+        return history
+    return history.sort_values("scraped_at", kind="stable", ascending=False).drop_duplicates("url")
 
 
 # ---------- เขียน ----------

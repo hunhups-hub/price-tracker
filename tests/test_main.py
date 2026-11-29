@@ -188,7 +188,33 @@ def test_previous_run_is_the_latest_one_not_the_first(tmp_path):
     assert history.iloc[:, 0].nunique() == 3
 
 
+def test_product_missing_from_partial_run_is_still_compared_later(tmp_path):
+    cfg = config(tmp_path)
+    app.run(cfg, normal_site(), now=datetime(2026, 1, 1, 10, 0, 0))
+    # รอบสองหน้า 2 โหลดไม่ได้ จึงมีแค่สินค้าหน้า 1
+    app.run(cfg, FakeFetcher({START: read("listing_page1.html")}), now=datetime(2026, 1, 2, 10, 0, 0))
+
+    # รอบสามครบแล้ว สินค้าหน้า 2 ต้องเทียบกับราคารอบแรกได้
+    changed = FakeFetcher(
+        {START: read("listing_page1.html"), PAGE2: read("listing_page2.html").replace("£22.65", "£25.00")}
+    )
+    summary = app.run(cfg, changed, now=datetime(2026, 1, 3, 10, 0, 0))
+
+    assert summary.changes == 1
+    rows = {r[0].value: r[6].value for r in load_workbook(cfg.output)[SHEET_CHANGES].iter_rows(min_row=2)}
+    assert rows == {"The Requiem Red": "2026-01-01 10:00:00"}
+
+
 # ---------- command line ----------
+
+
+def test_main_reports_os_errors_instead_of_traceback(tmp_path, monkeypatch):
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app, "run", boom)
+
+    assert app.main(["--output", str(tmp_path / "o.xlsx"), "--config", str(app.DEFAULT_CONFIG)]) == 1
 
 
 def test_main_returns_error_code_on_bad_config(capsys):

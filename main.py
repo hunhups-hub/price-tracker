@@ -19,6 +19,7 @@ from price_tracker.writer import (
     ReportFileError,
     check_writable,
     last_run,
+    latest_per_url,
     load_history,
     to_frame,
     write_report,
@@ -57,9 +58,11 @@ def run(config: Config, fetcher, now: datetime | None = None) -> RunSummary:
         raise RunError(f"ไม่ได้ข้อมูลสินค้าเลย จึงไม่บันทึกไฟล์ ({reasons})")
 
     current = to_frame(products, scraped_at)
-    changes = find_changes(previous, current)
+    # เทียบกับราคาล่าสุดของแต่ละสินค้า ไม่ใช่แค่รอบล่าสุด (รอบที่ดึงไม่ครบจะไม่ทำให้เทียบพลาด)
+    changes = find_changes(latest_per_url(history), current)
     previous_at = str(previous["scraped_at"].iloc[0]) if len(previous) else None
-    all_history = pd.concat([history, current], ignore_index=True)
+    # รอบแรกประวัติว่าง ใช้ current ตรง ๆ จะได้ไม่เสีย dtype ของราคา
+    all_history = current if history.empty else pd.concat([history, current], ignore_index=True)
 
     write_report(output, current, all_history, changes, issues, previous_at)
     return RunSummary(
@@ -111,6 +114,10 @@ def main(argv: list[str] | None = None) -> int:
         summary = run(config, fetcher)
     except (ConfigError, ReportFileError, RunError) as exc:
         log.error("เกิดปัญหา: %s", exc)
+        return 1
+    except OSError as exc:
+        # เช่น ดิสก์เต็ม หรือไม่มีสิทธิ์เขียนโฟลเดอร์ แจ้งเป็นข้อความแทน traceback
+        log.error("เกิดปัญหากับไฟล์หรือดิสก์: %s", exc)
         return 1
 
     log.info("")

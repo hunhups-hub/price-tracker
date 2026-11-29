@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -57,10 +58,10 @@ def _validate(cfg: Config) -> None:
         raise ConfigError("url ต้องขึ้นต้นด้วย http:// หรือ https://")
     if cfg.max_pages < 1:
         raise ConfigError("max_pages ต้องเป็น 1 ขึ้นไป")
-    if cfg.delay_seconds < 0:
-        raise ConfigError("delay_seconds ต้องไม่ติดลบ")
-    if cfg.timeout_seconds <= 0:
-        raise ConfigError("timeout_seconds ต้องมากกว่า 0")
+    if not math.isfinite(cfg.delay_seconds) or cfg.delay_seconds < 0:
+        raise ConfigError("delay_seconds ต้องเป็นตัวเลขที่ไม่ติดลบ")
+    if not math.isfinite(cfg.timeout_seconds) or cfg.timeout_seconds <= 0:
+        raise ConfigError("timeout_seconds ต้องเป็นตัวเลขที่มากกว่า 0")
     if not 0 <= cfg.max_retries <= 10:
         raise ConfigError("max_retries ต้องอยู่ระหว่าง 0 ถึง 10")
     if not cfg.user_agent.strip():

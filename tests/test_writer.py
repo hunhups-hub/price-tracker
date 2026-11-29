@@ -104,6 +104,54 @@ def test_history_roundtrip_and_last_run(tmp_path):
     assert latest["price"].tolist() == [11.0]
 
 
+def _history_file(tmp_path, rows):
+    path = tmp_path / "h.xlsx"
+    frame = pd.DataFrame(rows, columns=writer.HISTORY_COLUMNS)
+    with pd.ExcelWriter(path, engine="openpyxl") as xw:
+        frame.rename(columns=writer.HEADERS_HISTORY).to_excel(
+            xw, sheet_name=SHEET_HISTORY, index=False
+        )
+    return path
+
+
+def test_unreadable_history_rows_are_reported_not_dropped(tmp_path):
+    path = _history_file(
+        tmp_path,
+        [
+            [T1, "a", 10.0, "In stock", "https://x.test/a"],
+            [T1, "b", "oops", "In stock", "https://x.test/b"],
+            [T1, "c", 5.0, "In stock", None],
+        ],
+    )
+
+    with pytest.raises(ReportFileError, match="2 แถว.*3, 4"):
+        load_history(path)
+
+
+def test_fully_blank_history_rows_are_skipped(tmp_path):
+    path = _history_file(
+        tmp_path,
+        [
+            [T1, "a", 10.0, "In stock", "https://x.test/a"],
+            [None, None, None, None, None],
+        ],
+    )
+
+    assert len(load_history(path)) == 1
+
+
+def test_latest_per_url_uses_newest_price_of_each_product():
+    history = pd.concat(
+        [to_frame(products(("a", 1.0), ("b", 2.0)), T1), to_frame(products(("a", 3.0)), T2)],
+        ignore_index=True,
+    )
+
+    latest = writer.latest_per_url(history).set_index("name")["price"].to_dict()
+
+    assert latest == {"a": 3.0, "b": 2.0}  # b ไม่อยู่ในรอบ T2 จึงใช้ราคาจาก T1
+    assert writer.latest_per_url(history.iloc[0:0]).empty
+
+
 def test_missing_file_gives_empty_history(tmp_path):
     history = load_history(tmp_path / "nope.xlsx")
     assert history.empty

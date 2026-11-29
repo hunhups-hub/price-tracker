@@ -9,9 +9,12 @@ UA = "test-bot/1.0 (contact: test@example.com)"
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, text=""):
+    def __init__(self, status_code=200, text="", headers=None, url=None):
         self.status_code = status_code
         self.content = text.encode("utf-8")
+        self.headers = headers or {}
+        if url is not None:
+            self.url = url
 
 
 class FakeSession:
@@ -92,6 +95,49 @@ def test_retries_server_errors_and_rate_limit():
 
     assert fetcher.get(PAGE) == "ok"
     assert session.count(PAGE) == 3
+
+
+def test_retry_after_header_sets_the_wait_and_is_capped():
+    fetcher, _, sleeps = make(
+        {
+            PAGE: [
+                FakeResponse(429, headers={"Retry-After": "7"}),
+                FakeResponse(429, headers={"Retry-After": "9999"}),
+                FakeResponse(503, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+                FakeResponse(200, "ok"),
+            ]
+        }
+    )
+
+    assert fetcher.get(PAGE) == "ok"
+    assert sleeps == [7.0, 60.0, 6.0]  # วันที่ใช้ไม่ได้ จึงกลับไปใช้ 2.0 * ครั้งที่ 3
+
+
+def test_redirect_to_a_disallowed_url_is_blocked():
+    elsewhere = "https://other.test/secret/x.html"
+    fetcher, _, _ = make(
+        {
+            PAGE: [FakeResponse(200, "secret", url=elsewhere)],
+            "https://other.test/robots.txt": [
+                FakeResponse(200, "User-agent: *\nDisallow: /secret/")
+            ],
+        }
+    )
+
+    with pytest.raises(RobotsBlocked):
+        fetcher.get(PAGE)
+
+
+def test_redirect_to_an_allowed_url_works():
+    elsewhere = "https://other.test/ok.html"
+    fetcher, _, _ = make(
+        {
+            PAGE: [FakeResponse(200, "fine", url=elsewhere)],
+            "https://other.test/robots.txt": [FakeResponse(404)],
+        }
+    )
+
+    assert fetcher.get(PAGE) == "fine"
 
 
 def test_404_is_not_retried():

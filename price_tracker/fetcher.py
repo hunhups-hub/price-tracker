@@ -12,6 +12,18 @@ import requests
 log = logging.getLogger(__name__)
 
 
+MAX_RETRY_AFTER = 60.0  # รอตาม Retry-After ไม่เกินนี้ (วินาที) กันโปรแกรมค้างนาน
+
+
+def _retry_after_seconds(response) -> float | None:
+    """อ่าน header Retry-After ที่เป็นจำนวนวินาที (รูปแบบวันที่ไม่รองรับ คืน None)"""
+    headers = getattr(response, "headers", None) or {}
+    value = str(headers.get("Retry-After", "")).strip()
+    if not value.isdigit():
+        return None
+    return min(float(value), MAX_RETRY_AFTER)
+
+
 class FetchError(Exception):
     """โหลดหน้าไม่ได้ (ข้อความเป็นภาษาไทยไว้แสดงผู้ใช้)"""
 
@@ -48,6 +60,11 @@ class Fetcher:
         if not self._robots_for(url).can_fetch(self.user_agent, url):
             raise RobotsBlocked("robots.txt ของเว็บไม่อนุญาตให้ดึงหน้านี้")
         response = self._request(url)
+        # ถ้าเว็บส่งต่อไปที่อื่น (redirect) ต้องเช็ก robots.txt ของปลายทางด้วย
+        final_url = getattr(response, "url", None)
+        if isinstance(final_url, str) and final_url != url:
+            if not self._robots_for(final_url).can_fetch(self.user_agent, final_url):
+                raise RobotsBlocked("robots.txt ของเว็บปลายทางไม่อนุญาตให้ดึงหน้านี้")
         if response.status_code != 200:
             raise FetchError(f"โหลดไม่ได้ (HTTP {response.status_code})")
         return response.content.decode("utf-8", errors="replace")
@@ -72,10 +89,13 @@ class Fetcher:
         สถานะอื่น (เช่น 404) คืนให้ผู้เรียกตัดสินเอง ไม่ลองซ้ำ
         """
         problem = ""
+        server_wait = None  # เวลาที่เซิร์ฟเวอร์ขอให้รอ (Retry-After) ถ้ามี
         for attempt in range(self.max_retries + 1):
             if attempt > 0:
-                self._sleep(self.retry_wait_seconds * attempt)
+                wait = server_wait if server_wait is not None else self.retry_wait_seconds * attempt
+                self._sleep(wait)
                 log.warning("ลองใหม่ครั้งที่ %d/%d: %s", attempt, self.max_retries, url)
+            server_wait = None
             try:
                 response = self._send(url)
             except (requests.ConnectionError, requests.Timeout):
@@ -85,6 +105,7 @@ class Fetcher:
                 raise FetchError(f"คำขอผิดพลาด: {exc}") from exc
             if response.status_code == 429 or response.status_code >= 500:
                 problem = f"เซิร์ฟเวอร์ตอบ HTTP {response.status_code}"
+                server_wait = _retry_after_seconds(response)
                 continue
             return response
         raise FetchError(f"{problem} (ลองทั้งหมด {self.max_retries + 1} ครั้งแล้ว)")
